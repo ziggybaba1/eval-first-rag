@@ -2,7 +2,7 @@
 
 A small, production-style retrieval-augmented generation (RAG) pipeline where **evaluation is a first-class feature**. It answers questions from a document corpus, scores retrieval and answer quality, and blocks a release when quality regresses.
 
-Built as a portfolio piece for a Senior/Lead AI & ML Engineer role: simple enough to read in one sitting, structured like a system you would actually ship.
+Compact enough to read end to end, structured like a system you would actually ship.
 
 ## Why this project
 
@@ -14,9 +14,9 @@ Most RAG demos stop at "it returns an answer". This one treats the answer as a c
 
 Everything runs locally and deterministically by default (feature-hashed embeddings and an extractive, citation-producing LLM), so results are reproducible without API keys. The same ports let you drop in OpenAI or another provider without touching application logic.
 
-## What it demonstrates
+## What's inside
 
-| Role requirement | Where it lives |
+| Capability | Where it lives |
 | --- | --- |
 | RAG, vector search, knowledge retrieval | `application/ingestion.py`, `application/retrieval.py`, `infrastructure/vectorstore.py` |
 | LLM prompting strategy | `application/prompting.py` (`GroundedPromptBuilder`) |
