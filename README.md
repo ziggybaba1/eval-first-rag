@@ -44,14 +44,12 @@ Run with `pip install -e ".[benchmark]"` then `python -m benchmarks.benchmark`. 
 | Throughput | 73.2 queries/s |
 | Estimated compute cost | $0.158 per 1M queries |
 
-**Quality** — the 4 labelled sample cases from `examples/sample_data.py`, using the same real embedding model and FAISS index:
+**Scope and limits**
 
-| Metric | Result |
-| --- | ---: |
-| Precision@1 / Recall@1 | 1.00 / 1.00 |
-| Mean reciprocal rank / hit rate | 1.00 / 1.00 |
-| Groundedness / citation coverage | 1.00 / 1.00 |
-| Hallucination rate | 0.00 |
+- **Corpus** — the 1,000 documents are synthetically generated from deterministic templates (adjective + noun + tool + purpose), not real user or enterprise data. Document length and vocabulary differ from a production corpus, so these latencies should not be extrapolated to real content.
+- **Index size** — a flat FAISS index over 1,000 exact vectors is cheap to search; query time here is dominated by embedding the query, not by retrieval. This is not a scaling result at 10k or 100k documents.
+- **Load** — the measurement is a single-query sequential path. There is no concurrency or load test; 73.2 queries/s is a serial baseline, not a capacity estimate under real user load.
+- **Correctness** — the 4-case labelled sample in `examples/demo.py` is a smoke test that the pipeline is wired correctly, not a quality benchmark. It is deliberately excluded from these results; the 57-test suite covers behaviour.
 
 Measured 2026-12-03 on macOS 15.8.1, Intel Core i5-1038NG7 @ 2.00 GHz, Python 3.11.9. Embeddings: `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions). Index: `faiss.IndexIDMap2(faiss.IndexFlatIP)`. Query latency covers embedding one query and searching the 1,000-document index; index build time includes embedding all documents. Figures are from a warm run — a cold first run was roughly twice as slow, so re-run on the target hardware before relying on them.
 
@@ -107,11 +105,6 @@ Ingested 4 documents into 4 chunks
 Q: What is retrieval-augmented generation?
 A: [1] Retrieval-augmented generation grounds a language model in external documents.
    sources: rag
-
-Retrieval metrics: RetrievalMetrics(precision_at_k=1.0, recall_at_k=1.0,
-                   mean_reciprocal_rank=1.0, hit_rate=1.0, cases=4)
-Answer metrics: AnswerMetrics(groundedness=1.0, citation_coverage=1.0,
-                hallucination_rate=0.0, cases=4)
 
 Release gate (same build): True
 Release gate (degraded build): False
