@@ -21,88 +21,48 @@ for _variable in (
 ):
     os.environ.setdefault(_variable, "1")
 
+import faiss
+import numpy as np
+
 from rageval.application.evaluation import EvaluationService
-from rageval.application.generation import GenerationService
 from rageval.application.ingestion import IngestionService
-from rageval.application.prompting import GroundedPromptBuilder
 from rageval.application.retrieval import RetrievalService
-from rageval.domain.models import Document
+from rageval.domain.models import (
+    AnswerMetrics,
+    EvaluationReport,
+    EvalCase,
+    RetrievalMetrics,
+)
+from rageval.domain.ports import Embedder
 from rageval.infrastructure.chunking import WordWindowChunker
+from rageval.infrastructure.embeddings import HashingEmbedder
 from rageval.infrastructure.faiss_store import FaissVectorStore
-from rageval.infrastructure.llm import ExtractiveLanguageModel
 from rageval.infrastructure.sentence_embeddings import (
     DEFAULT_MODEL,
     SentenceTransformerEmbedder,
 )
-from examples.sample_data import CASES, DOCUMENTS
+from benchmarks.corpus import ADJECTIVES, NOUNS, build_corpus, build_labelled_cases
 
 RESULTS_PATH = Path(__file__).with_name("results.json")
 CORPUS_SIZE = 1_000
 QUERY_COUNT = 200
-TOP_K = 3
+PERFORMANCE_TOP_K = 3
+LABELLED_TOP_K = 5
+SCALING_SIZES = (10_000, 100_000)
+SCALING_QUERIES = 200
+SCALING_K = 10
 INSTANCE_HOURLY_USD = 0.0416
 PRICE_SOURCE = "https://instances.vantage.sh/aws/ec2/t3.medium"
-
-ADJECTIVES = [
-    "calibrated", "portable", "automated", "modular", "industrial",
-    "compact", "rugged", "precision", "digital", "thermal",
-    "optical", "magnetic", "acoustic", "wireless", "adaptive",
-    "integrated", "mobile", "remote", "static", "dynamic",
-    "hybrid", "field", "laboratory", "clinical", "marine",
-    "airborne", "solar", "battery", "manual", "robotic",
-    "highspeed", "lowcost", "elastic", "inert", "sealed",
-    "shielded", "duplex", "analog", "ceramic", "polymer",
-]
-NOUNS = [
-    "spectrometer", "microscope", "thermometer", "oscilloscope", "manometer",
-    "gyroscope", "barometer", "rangefinder", "sensor", "encoder",
-    "actuator", "transducer", "analyzer", "monitor", "controller",
-    "recorder", "detector", "emitter", "receiver", "amplifier",
-    "scanner", "projector", "radiometer", "chronometer", "datalogger",
-    "calibrator", "inverter", "regulator", "filter", "coupler",
-    "resonator", "interferometer", "polarimeter", "photometer", "tachometer",
-    "flowmeter", "hygrometer", "anemometer", "seismometer", "magnetometer",
-]
-TOOLS = [
-    "laser alignment", "reference cell", "calibration rig", "signal generator",
-    "test fixture", "reference standard", "diagnostic probe", "bench supply",
-]
-PURPOSES = [
-    "measure ambient conditions", "verify instrument accuracy",
-    "record field observations", "monitor equipment health",
-    "support routine inspection", "validate sample readings",
-    "track environmental changes", "calibrate the sensing element",
-]
-
-
-def build_corpus(size: int) -> list[Document]:
-    documents = []
-    for index in range(size):
-        adjective = ADJECTIVES[index % len(ADJECTIVES)]
-        noun = NOUNS[(index // len(ADJECTIVES)) % len(NOUNS)]
-        tool = TOOLS[index % len(TOOLS)]
-        purpose = PURPOSES[(index // 7) % len(PURPOSES)]
-        text = (
-            f"The {adjective} {noun} uses a {tool} to {purpose}. "
-            f"The {adjective} {noun} is deployed in field operations. "
-            f"Maintenance of the {noun} requires a {tool} check."
-        )
-        documents.append(Document(f"doc-{index:04d}", text))
-    return documents
-
-
-def build_queries(count: int) -> list[str]:
-    rng = random.Random(11)
-    return [
-        f"How does the {rng.choice(ADJECTIVES)} {rng.choice(NOUNS)} work?"
-        for _ in range(count)
-    ]
 
 
 def percentile(values: list[float], fraction: float) -> float:
     ordered = sorted(values)
     index = max(0, math.ceil(fraction * len(ordered)) - 1)
     return ordered[index]
+
+
+def cost_per_million(queries_per_second: float) -> float:
+    return (INSTANCE_HOURLY_USD / 3600) / queries_per_second * 1_000_000
 
 
 def environment() -> dict[str, str]:
@@ -118,72 +78,181 @@ def environment() -> dict[str, str]:
         "platform": platform.platform(),
         "cpu": cpu,
         "python": platform.python_version(),
+        "numpy": version("numpy"),
         "faiss_cpu": version("faiss-cpu"),
         "sentence_transformers": version("sentence-transformers"),
         "measured_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
 
-def main() -> None:
-    embedder = SentenceTransformerEmbedder(batch_size=64)
-    chunker = WordWindowChunker(size=64, overlap=0)
-    corpus_store = FaissVectorStore(embedder.dimension)
-    corpus_pipeline = IngestionService(chunker, embedder, corpus_store)
-    embedder.embed(["warm up"] * 8)
-
-    corpus = build_corpus(CORPUS_SIZE)
-    started = time.perf_counter()
-    ingestion = corpus_pipeline.ingest(corpus)
-    index_ms = (time.perf_counter() - started) * 1000
-
-    retriever = RetrievalService(embedder, corpus_store)
-    latencies = []
-    for query in build_queries(QUERY_COUNT):
-        started = time.perf_counter()
-        retriever.retrieve(query, TOP_K)
-        latencies.append((time.perf_counter() - started) * 1000)
-
+def latency_stats(latencies: list[float]) -> dict[str, float]:
     mean_ms = statistics.fmean(latencies)
     queries_per_second = 1000 / mean_ms
-    cost_per_million = (INSTANCE_HOURLY_USD / 3600) / queries_per_second * 1_000_000
+    return {
+        "mean_ms": round(mean_ms, 2),
+        "p50_ms": round(statistics.median(latencies), 2),
+        "p95_ms": round(percentile(latencies, 0.95), 2),
+        "queries_per_second": round(queries_per_second, 1),
+        "cost_usd_per_million_queries": round(cost_per_million(queries_per_second), 3),
+    }
 
-    quality_store = FaissVectorStore(embedder.dimension)
-    quality_ingestion = IngestionService(chunker, embedder, quality_store)
-    quality_ingestion.ingest(DOCUMENTS)
-    quality_retriever = RetrievalService(embedder, quality_store)
-    generator = GenerationService(
-        GroundedPromptBuilder(), ExtractiveLanguageModel()
+
+def indexed_corpus(
+    embedder: Embedder, chunker: WordWindowChunker, documents: list
+) -> tuple[FaissVectorStore, float]:
+    store = FaissVectorStore(embedder.dimension)
+    ingestion = IngestionService(chunker, embedder, store)
+    started = time.perf_counter()
+    ingestion.ingest(documents)
+    build_ms = (time.perf_counter() - started) * 1000
+    return store, build_ms
+
+
+def measure_latency(
+    embedder: Embedder, store: FaissVectorStore, questions: list[str], top_k: int
+) -> dict[str, float]:
+    retriever = RetrievalService(embedder, store)
+    latencies = []
+    for question in questions:
+        started = time.perf_counter()
+        retriever.retrieve(question, top_k)
+        latencies.append((time.perf_counter() - started) * 1000)
+    return latency_stats(latencies)
+
+
+def evaluate_stack(
+    name: str,
+    embedder: Embedder,
+    chunker: WordWindowChunker,
+    documents: list,
+    cases: list[EvalCase],
+) -> tuple[dict, RetrievalMetrics]:
+    store, build_ms = indexed_corpus(embedder, chunker, documents)
+    retrieval = RetrievalService(embedder, store)
+    metrics = EvaluationService().evaluate_retrieval(cases, retrieval.retrieve)
+    perf = measure_latency(embedder, store, [case.question for case in cases], LABELLED_TOP_K)
+    result = {
+        "embedding": name,
+        "embedding_dimension": embedder.dimension,
+        "index_build_ms": round(build_ms, 1),
+        **perf,
+        **{key: round(value, 3) for key, value in asdict(metrics).items()},
+    }
+    return result, metrics
+
+
+def report(metrics: RetrievalMetrics, cases: int) -> EvaluationReport:
+    return EvaluationReport(metrics, AnswerMetrics(0.0, 0.0, 0.0, cases))
+
+
+def scaling_vectors(count: int, dimension: int, seed: int) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    vectors = rng.normal(size=(count, dimension)).astype(np.float32)
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    return vectors
+
+
+def scaling_run(count: int, dimension: int) -> dict:
+    vectors = scaling_vectors(count, dimension, 41)
+    queries = scaling_vectors(SCALING_QUERIES, dimension, 42)
+
+    flat = faiss.IndexFlatIP(dimension)
+    flat.add(vectors)
+    _, exact = flat.search(queries, SCALING_K)
+
+    nlist = 64 if count <= 10_000 else 256
+    nprobe = nlist // 2
+    quantizer = faiss.IndexFlatIP(dimension)
+    ivf = faiss.IndexIVFFlat(quantizer, dimension, nlist, faiss.METRIC_INNER_PRODUCT)
+    ivf.train(vectors)
+    ivf.add(vectors)
+    ivf.nprobe = nprobe
+    _, approximate = ivf.search(queries, SCALING_K)
+
+    recall = statistics.fmean(
+        len(set(exact[row]) & set(approximate[row])) / SCALING_K
+        for row in range(SCALING_QUERIES)
     )
-    quality = EvaluationService().evaluate(
-        CASES, quality_retriever.retrieve, generator.answer
+
+    def search_latency(index: faiss.Index) -> dict[str, float]:
+        latencies = []
+        for row in range(SCALING_QUERIES):
+            started = time.perf_counter()
+            index.search(queries[row : row + 1], SCALING_K)
+            latencies.append((time.perf_counter() - started) * 1000)
+        return {"p50_ms": round(statistics.median(latencies), 2),
+                "p95_ms": round(percentile(latencies, 0.95), 2)}
+
+    return {
+        "vectors": count,
+        "dimension": dimension,
+        "flat": search_latency(flat),
+        "ivf": {**search_latency(ivf), "nlist": nlist, "nprobe": nprobe,
+                "recall_at_10_vs_flat": round(recall, 3)},
+    }
+
+
+def main() -> None:
+    chunker = WordWindowChunker(size=64, overlap=0)
+    documents = build_corpus(CORPUS_SIZE)
+
+    minilm = SentenceTransformerEmbedder(batch_size=64)
+    minilm.embed(["warm up"] * 8)
+
+    corpus_store, index_ms = indexed_corpus(minilm, chunker, documents)
+    rng = random.Random(11)
+    performance_questions = [
+        f"How does the {rng.choice(ADJECTIVES)} {rng.choice(NOUNS)} work?"
+        for _ in range(QUERY_COUNT)
+    ]
+    performance = {
+        "index_build_ms": round(index_ms, 1),
+        **measure_latency(minilm, corpus_store, performance_questions, PERFORMANCE_TOP_K),
+    }
+
+    cases = build_labelled_cases(documents, chunker, LABELLED_TOP_K)
+    hashed = HashingEmbedder(dimension=256)
+    hashed_result, hashed_metrics = evaluate_stack(
+        "hashing-baseline", hashed, chunker, documents, cases
+    )
+    minilm_result, minilm_metrics = evaluate_stack(
+        DEFAULT_MODEL, minilm, chunker, documents, cases
+    )
+
+    gate = EvaluationService().detect_regressions(
+        report(minilm_metrics, len(cases)),
+        report(hashed_metrics, len(cases)),
+        tolerance=0.01,
     )
 
     results = {
         "environment": environment(),
         "stack": {
-            "embedding_model": DEFAULT_MODEL,
-            "embedding_dimension": embedder.dimension,
             "vector_index": "faiss.IndexIDMap2(faiss.IndexFlatIP)",
-            "corpus_documents": ingestion.documents,
-            "corpus_chunks": ingestion.chunks,
-            "top_k": TOP_K,
-            "query_samples": QUERY_COUNT,
+            "corpus_documents": CORPUS_SIZE,
+            "corpus_source": "synthetic templated documents",
+            "labelled_cases": len(cases),
+            "labelled_top_k": LABELLED_TOP_K,
+            "performance_query_samples": QUERY_COUNT,
+            "performance_top_k": PERFORMANCE_TOP_K,
         },
-        "performance": {
-            "index_build_ms": round(index_ms, 1),
-            "query_mean_ms": round(mean_ms, 2),
-            "query_p50_ms": round(statistics.median(latencies), 2),
-            "query_p95_ms": round(percentile(latencies, 0.95), 2),
-            "queries_per_second": round(queries_per_second, 1),
-            "cost_usd_per_million_queries": round(cost_per_million, 3),
-            "cost_basis": {
-                "instance_hourly_usd": INSTANCE_HOURLY_USD,
-                "source": PRICE_SOURCE,
-            },
+        "performance": performance,
+        "comparison": {"hashed_baseline": hashed_result, "minilm": minilm_result},
+        "regression_gate": {
+            "baseline": DEFAULT_MODEL,
+            "candidate": "hashing-baseline (deliberate degradation)",
+            "tolerance": 0.01,
+            "passed": gate.passed,
+            "regressions": [asdict(item) for item in gate.regressions],
         },
-        "quality": {
-            "retrieval": asdict(quality.retrieval),
-            "answers": asdict(quality.answers),
+        "scaling": {
+            "vector_search_only": True,
+            "source": "synthetic unit vectors; embedding time excluded",
+            "runs": [scaling_run(count, 384) for count in SCALING_SIZES],
+        },
+        "cost_basis": {
+            "instance_hourly_usd": INSTANCE_HOURLY_USD,
+            "source": PRICE_SOURCE,
         },
     }
     RESULTS_PATH.write_text(json.dumps(results, indent=2) + "\n")

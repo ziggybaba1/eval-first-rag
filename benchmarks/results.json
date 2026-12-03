@@ -3,44 +3,118 @@
     "platform": "macOS-15.8.1-x86_64-i386-64bit",
     "cpu": "Intel(R) Core(TM) i5-1038NG7 CPU @ 2.00GHz",
     "python": "3.11.9",
+    "numpy": "1.26.4",
     "faiss_cpu": "1.8.0",
     "sentence_transformers": "3.3.1",
-    "measured_at_utc": "2026-12-03T10:33:07+00:00"
+    "measured_at_utc": "2026-12-03T10:47:46+00:00"
   },
   "stack": {
-    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
-    "embedding_dimension": 384,
     "vector_index": "faiss.IndexIDMap2(faiss.IndexFlatIP)",
     "corpus_documents": 1000,
-    "corpus_chunks": 1000,
-    "top_k": 3,
-    "query_samples": 200
+    "corpus_source": "synthetic templated documents",
+    "labelled_cases": 80,
+    "labelled_top_k": 5,
+    "performance_query_samples": 200,
+    "performance_top_k": 3
   },
   "performance": {
-    "index_build_ms": 15050.8,
-    "query_mean_ms": 13.66,
-    "query_p50_ms": 13.16,
-    "query_p95_ms": 16.79,
-    "queries_per_second": 73.2,
-    "cost_usd_per_million_queries": 0.158,
-    "cost_basis": {
-      "instance_hourly_usd": 0.0416,
-      "source": "https://instances.vantage.sh/aws/ec2/t3.medium"
+    "index_build_ms": 24759.7,
+    "mean_ms": 30.74,
+    "p50_ms": 29.33,
+    "p95_ms": 40.7,
+    "queries_per_second": 32.5,
+    "cost_usd_per_million_queries": 0.355
+  },
+  "comparison": {
+    "hashed_baseline": {
+      "embedding": "hashing-baseline",
+      "embedding_dimension": 256,
+      "index_build_ms": 264.6,
+      "mean_ms": 0.29,
+      "p50_ms": 0.29,
+      "p95_ms": 0.38,
+      "queries_per_second": 3475.9,
+      "cost_usd_per_million_queries": 0.003,
+      "precision_at_k": 0.647,
+      "recall_at_k": 0.828,
+      "mean_reciprocal_rank": 0.931,
+      "hit_rate": 0.975,
+      "cases": 80
+    },
+    "minilm": {
+      "embedding": "sentence-transformers/all-MiniLM-L6-v2",
+      "embedding_dimension": 384,
+      "index_build_ms": 30730.3,
+      "mean_ms": 24.39,
+      "p50_ms": 24.04,
+      "p95_ms": 31.96,
+      "queries_per_second": 41.0,
+      "cost_usd_per_million_queries": 0.282,
+      "precision_at_k": 0.647,
+      "recall_at_k": 0.831,
+      "mean_reciprocal_rank": 0.988,
+      "hit_rate": 1.0,
+      "cases": 80
     }
   },
-  "quality": {
-    "retrieval": {
-      "precision_at_k": 1.0,
-      "recall_at_k": 1.0,
-      "mean_reciprocal_rank": 1.0,
-      "hit_rate": 1.0,
-      "cases": 4
-    },
-    "answers": {
-      "groundedness": 1.0,
-      "citation_coverage": 1.0,
-      "hallucination_rate": 0.0,
-      "cases": 4
-    }
+  "regression_gate": {
+    "baseline": "sentence-transformers/all-MiniLM-L6-v2",
+    "candidate": "hashing-baseline (deliberate degradation)",
+    "tolerance": 0.01,
+    "passed": false,
+    "regressions": [
+      {
+        "metric": "hit_rate",
+        "baseline": 1.0,
+        "candidate": 0.975,
+        "delta": -0.025000000000000022
+      },
+      {
+        "metric": "mean_reciprocal_rank",
+        "baseline": 0.9875,
+        "candidate": 0.93125,
+        "delta": -0.05625000000000002
+      }
+    ]
+  },
+  "scaling": {
+    "vector_search_only": true,
+    "source": "synthetic unit vectors; embedding time excluded",
+    "runs": [
+      {
+        "vectors": 10000,
+        "dimension": 384,
+        "flat": {
+          "p50_ms": 1.2,
+          "p95_ms": 1.47
+        },
+        "ivf": {
+          "p50_ms": 0.65,
+          "p95_ms": 0.83,
+          "nlist": 64,
+          "nprobe": 32,
+          "recall_at_10_vs_flat": 0.71
+        }
+      },
+      {
+        "vectors": 100000,
+        "dimension": 384,
+        "flat": {
+          "p50_ms": 12.41,
+          "p95_ms": 19.72
+        },
+        "ivf": {
+          "p50_ms": 6.58,
+          "p95_ms": 7.54,
+          "nlist": 256,
+          "nprobe": 128,
+          "recall_at_10_vs_flat": 0.74
+        }
+      }
+    ]
+  },
+  "cost_basis": {
+    "instance_hourly_usd": 0.0416,
+    "source": "https://instances.vantage.sh/aws/ec2/t3.medium"
   }
 }
