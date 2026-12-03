@@ -12,20 +12,50 @@ Most RAG demos stop at "it returns an answer". This one treats the answer as a c
 - **Answer quality** — groundedness, citation coverage, hallucination rate.
 - **Release safety** — a baseline in `baselines/latest.json` plus `detect_regressions()` gates CI when a model, index or data change makes any metric worse.
 
-Everything runs locally and deterministically by default (feature-hashed embeddings and an extractive, citation-producing LLM), so results are reproducible without API keys. The same ports let you drop in OpenAI or another provider without touching application logic.
+Everything runs locally and deterministically by default (feature-hashed embeddings and an extractive, citation-producing LLM), so results are reproducible without API keys. A real `sentence-transformers` embedding model and a FAISS index sit behind the same ports and are used for the measured results below.
 
 ## What's inside
 
 | Capability | Where it lives |
 | --- | --- |
 | RAG, vector search, knowledge retrieval | `application/ingestion.py`, `application/retrieval.py`, `infrastructure/vectorstore.py` |
+| Real neural embeddings and vector index | `infrastructure/sentence_embeddings.py`, `infrastructure/faiss_store.py` |
 | LLM prompting strategy | `application/prompting.py` (`GroundedPromptBuilder`) |
 | Open- and closed-source models | `infrastructure/llm.py` (`ExtractiveLanguageModel`, `OpenAILanguageModel`) |
 | Evaluation for grounding, hallucination, retrieval quality | `application/evaluation.py` |
 | Detection of silent quality regressions | `detect_regressions()` + `examples/quality_gate.py` in CI |
 | Data quality and validation | ingestion rejects blank/duplicate documents; dimension checks in the store |
 | CI/CD, containers, reproducible environments | `.github/workflows/ci.yml`, `Dockerfile`, committed metric baseline |
-| Engineering standards and test coverage | 50 tests across unit, adapter and end-to-end layers |
+| Latency and cost measurement | `benchmarks/benchmark.py`, `benchmarks/results.json` |
+| Engineering standards and test coverage | 57 tests across unit, adapter and end-to-end layers |
+
+## Measured results
+
+Run with `pip install -e ".[benchmark]"` then `python -m benchmarks.benchmark`. Raw output is committed in `benchmarks/results.json`.
+
+**Performance** — 1,000 documents, 200 queries, `top_k=3`, single-query sequential path (embed + search):
+
+| Metric | Result |
+| --- | ---: |
+| Index build (embedding + FAISS insert) | 15.1 s |
+| Query latency, mean | 13.7 ms |
+| Query latency, p50 | 13.2 ms |
+| Query latency, p95 | 16.8 ms |
+| Throughput | 73.2 queries/s |
+| Estimated compute cost | $0.158 per 1M queries |
+
+**Quality** — the 4 labelled sample cases from `examples/sample_data.py`, using the same real embedding model and FAISS index:
+
+| Metric | Result |
+| --- | ---: |
+| Precision@1 / Recall@1 | 1.00 / 1.00 |
+| Mean reciprocal rank / hit rate | 1.00 / 1.00 |
+| Groundedness / citation coverage | 1.00 / 1.00 |
+| Hallucination rate | 0.00 |
+
+Measured 2026-12-03 on macOS 15.8.1, Intel Core i5-1038NG7 @ 2.00 GHz, Python 3.11.9. Embeddings: `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions). Index: `faiss.IndexIDMap2(faiss.IndexFlatIP)`. Query latency covers embedding one query and searching the 1,000-document index; index build time includes embedding all documents. Figures are from a warm run — a cold first run was roughly twice as slow, so re-run on the target hardware before relying on them.
+
+Cost is an **infrastructure estimate, not billed API spend** — no API keys were used. It divides the published AWS EC2 `t3.medium` on-demand rate of $0.0416/hour ([source](https://instances.vantage.sh/aws/ec2/t3.medium)) by the measured throughput. Extrapolating laptop throughput to a cloud instance is an assumption; re-run the benchmark on the target instance to get a deployment-specific figure.
 
 ## Architecture
 
@@ -58,9 +88,12 @@ Query ──► Embedder ──► VectorStore ──► Chunks ──► Prompt
 ```bash
 pip install -e ".[dev]"
 
-pytest                          # 50 tests
+pytest                          # 57 tests
 python -m examples.demo         # end-to-end walkthrough
 python -m examples.quality_gate # CI-style quality gate
+
+pip install -e ".[benchmark]"   # real model + vector index
+python -m benchmarks.benchmark  # regenerates benchmarks/results.json
 
 docker build -t rageval .
 docker run --rm rageval
@@ -86,9 +119,9 @@ Release gate (degraded build): False
   hallucination_rate: 0.00 -> 0.40
 ```
 
-## Using a real LLM
+## Using production components
 
-The local model exists so the project is runnable and testable without keys. To use a hosted model, swap one adapter in the composition root:
+The local model exists so the project is runnable and testable without keys. Real embeddings and a real vector index are already implemented as adapters; they compose the same way as a hosted LLM:
 
 ```python
 from dataclasses import replace
@@ -107,7 +140,7 @@ pipeline = replace(
 )
 ```
 
-Evaluation, retrieval and ingestion are unchanged — which is the point of the design.
+The benchmark instead builds the graph directly with `SentenceTransformerEmbedder` and `FaissVectorStore`. Evaluation, retrieval and ingestion are unchanged — which is the point of the design.
 
 ## Project layout
 
@@ -117,13 +150,15 @@ src/rageval/
 ├── application/     ingestion.py, retrieval.py, prompting.py,
 │                    generation.py, evaluation.py
 ├── infrastructure/  chunking.py, embeddings.py, vectorstore.py,
+│                    sentence_embeddings.py, faiss_store.py,
 │                    llm.py, logging.py
 └── bootstrap.py     composition root
-tests/               50 unit, adapter and integration tests
+tests/               57 unit, adapter and integration tests
 examples/            demo.py, sample_data.py, quality_gate.py
+benchmarks/          benchmark.py, results.json
 baselines/latest.json  committed evaluation baseline
 ```
 
 ## Tests
 
-`pytest` covers chunking strategies, embedding determinism and normalisation, vector-store ranking and validation, ingestion data quality, prompt construction, both LLM adapters (including a fake OpenAI client), every metric, regression detection, and a full ingest-retrieve-generate-evaluate flow with a release-gate check.
+`pytest` covers chunking strategies, embedding determinism and normalisation, both vector stores (ranking, id replacement, validation), ingestion data quality, prompt construction, both LLM adapters (including a fake OpenAI client), the sentence-transformer adapter via an injected fake model, every metric, regression detection, and a full ingest-retrieve-generate-evaluate flow with a release-gate check.
